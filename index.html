@@ -455,7 +455,7 @@ var heldChittis=[];
 var ledgerDateKey=todayStr();
 var DRAFT_KEY='vs_draft_v1';
 var HELD_KEY='vs_held_chittis_v1';
-var BUILD='2026-12-22e';
+var BUILD='2026-12-23a';
 var LEDGER_KEY='vs_ledger_v1';
 // This page is served by GitHub Pages, which we cannot send no-cache headers from,
 // and iOS home-screen shortcuts hold stale copies. Re-fetch our own URL bypassing the
@@ -2029,4 +2029,169 @@ setTimeout(instMaybeShow,600);
 (function initLock(){
   if(isDeviceUnlocked())showMenu();
 })();
-</script></body></html>
+</script><!-- TMT size rates (23-Dec-2026) -->
+<script>
+/*
+ * TMT size rates, one rule for every Jalan Group bill, chitti and quotation.
+ * 12, 16, 20 and 25 mm share one rate. 10 mm is Rs 1,200/ton (Rs 1.20/kg) more,
+ * 8 and 32 mm are Rs 3,600/ton (Rs 3.60/kg) more. Type any one and the rest fill in.
+ * A rate typed by hand is never changed. The same file is pasted into each firm's tool.
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.TmtRate = factory();
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var EXTRA_PER_TON = { 8: 3600, 10: 1200, 12: 0, 16: 0, 20: 0, 25: 0, 32: 3600 };
+  var KG_PER_TON = 1000;
+  var PER_TON_FROM = 1000; // a rate of 1,000 or more is per ton, below that per kg
+  // Things sold by mm that are not TMT bars, and TMT work that has its own price.
+  var NOT_TMT = /\b(plates?|pipes?|tubes?|sheets?|angles?|channels?|beams?|joists?|flats?|patti|squares?|sq|rounds?|coils?|wires?|binding|bolts?|nuts?|nails?|screws?|rings?|stirrups?|bends?|thk|thick|od|nb|ismb|ismc|isa|hr|cr|crc|hrc|gi|gp|gc|ppgi|purlins?|roof\w*|cement|cover|blocks?)\b/;
+  var FILLER = /\b(tmt|tor|bars?|rebars?|steels?|rods?|saria|sariya|ms|mm|dia|size|grade|gr|new|isi|primary|mtrs?|meters?|metres?|ft|feet|pcs?|kgs?)\b/g;
+
+  function num(v) { var n = parseFloat(String(v === null || v === undefined ? '' : v).replace(/,/g, '')); return isFinite(n) ? n : 0; }
+  function isBlank(v) { return String(v === null || v === undefined ? '' : v).trim() === ''; }
+
+  /** "JR 16 mm", "16MM Shree Fe550D" -> { size, brand, grade }; null when it is not one TMT size. */
+  function parse(text) {
+    var s = ' ' + String(text || '').toLowerCase().replace(/m\.\s?m\.?/g, 'mm').replace(/[₹"']/g, ' ') + ' ';
+    if (NOT_TMT.test(s) || /\d\s*(mm)?\s*[x×*]\s*\d/.test(s)) return null;
+    var bare = /^\s*0?(\d{1,2})\s*$/.exec(s);
+    if (bare) return EXTRA_PER_TON[bare[1]] === undefined ? null : { size: +bare[1], brand: '', grade: '' };
+    var sizes = [], m, re = /(^|[^\d.])0?(\d{1,3}(?:\.\d+)?)\s*mm(?![a-z])/g;
+    while ((m = re.exec(s))) sizes.push(m[2]);
+    var range = /(?:^|[^\d.])0?(\d{1,2})\s*(?:mm)?\s*(?:-|–|to|&|\/|,|and)\s*0?(\d{1,2})\s*mm/.exec(s);
+    if (range && EXTRA_PER_TON[range[1]] !== undefined) sizes.push(range[1]);
+    if (!sizes.length) return null;
+    var extra = EXTRA_PER_TON[sizes[0]];
+    if (extra === undefined || sizes.some(function (z) { return EXTRA_PER_TON[z] !== extra; })) return null;
+    var rest = s.replace(/\d+(?:\.\d+)?\s*(?:kgs?|mm|mtrs?|m|ft)(?:\s*\/\s*pcs?)?(?![a-z])/g, ' ');
+    var g = /(?:\bfe\s*-?\s*)?\b(?:fe)?(415|500|550|600)\s*-?\s*(sd|d|s)?\b/.exec(rest), grade = g ? g[1] + (g[2] || '') : '';
+    if (g) rest = rest.replace(g[0], ' ');
+    var brand = rest.replace(FILLER, ' ').replace(/\bfe\b/g, ' ').replace(/[^a-z]+/g, ' ').trim();
+    return { size: +sizes[0], brand: brand, grade: grade };
+  }
+
+  function round2(n) { return Math.round(n * 100 + 1e-6) / 100; }
+  function show(rate) { return rate % 1 === 0 ? String(rate) : rate.toFixed(2); }
+
+  /** The rate for toSize when fromSize sells at `rate`; '' when it cannot be worked out. */
+  function convert(rate, fromSize, toSize) {
+    var r = num(rate); if (!(r > 0)) return '';
+    var out = r + (EXTRA_PER_TON[toSize] - EXTRA_PER_TON[fromSize]) / (r >= PER_TON_FROM ? 1 : KG_PER_TON);
+    return out > 0 ? show(round2(out)) : '';
+  }
+
+  /**
+   * Works out every line after one edit. Nothing passed in is changed.
+   * lines: [{ text, rate, skip, st }], st = what the last call returned for that line.
+   * edit: { i, rate: true when the rate box itself was typed in }.
+   * Returns [{ rate, st, changed }] in the same order. st.auto = filled by the rule.
+   */
+  function sync(lines, edit) {
+    var at = edit && edit.i >= 0 ? edit.i : -1, typed = Boolean(edit && edit.rate);
+    var seq = lines.reduce(function (a, l) { return Math.max(a, (l.st && l.st.seq) || 0); }, 0) + 1;
+    var rows = lines.map(function (l, i) {
+      var st = l.st || {};
+      if (i === at && typed) {
+        // Correcting a filled rate changes that line only; it does not move the others.
+        var own = Boolean(st.auto || st.own);
+        st = isBlank(l.rate) ? { held: true, own: own } : (own ? { own: true } : { seq: seq });
+      }
+      else if (i === at && st.held && st.text !== undefined && st.text !== l.text) st = {};
+      return { tmt: l.skip ? null : parse(l.text), rate: l.rate, st: Object.assign({}, st, { text: l.text }) };
+    });
+    var known = function (k) { return rows.reduce(function (a, r) { return r.tmt && r.tmt[k] && a.indexOf(r.tmt[k]) < 0 ? a.concat(r.tmt[k]) : a; }, []); };
+    var single = { brand: known('brand').length < 2, grade: known('grade').length < 2 };
+    var same = function (a, b, k) { return a[k] === b[k] || (single[k] && (!a[k] || !b[k])); };
+    var alike = function (a, b) { return same(a, b, 'brand') && same(a, b, 'grade'); };
+    var sourceFor = function (i) {
+      return rows.reduce(function (best, r, j) {
+        if (j === i || !r.tmt || !(num(r.rate) > 0) || !alike(r.tmt, rows[i].tmt)) return best;
+        if (!best) return r;
+        var rank = function (x) { return x.st.auto ? -1 : (x.st.seq || 0); };
+        return rank(r) > rank(best) ? r : best;
+      }, null);
+    };
+    var cleared = at >= 0 && typed && isBlank(lines[at].rate) && !rows[at].st.own ? rows[at].tmt : null;
+    return rows.map(function (r, i) {
+      var keep = { rate: r.rate, st: r.st, changed: false };
+      var mine = r.st.auto || isBlank(r.rate);
+      if (!mine || r.st.held || (i === at && typed)) return keep;
+      var empty = { rate: '', st: { text: r.st.text }, changed: !isBlank(r.rate) };
+      if (!r.tmt) return r.st.auto && (i === at || lines[i].skip) ? empty : keep;
+      var src = sourceFor(i);
+      if (src && src.st.auto && r.st.auto && i !== at) src = null;
+      if (!src) return r.st.auto && (i === at || (cleared && alike(cleared, r.tmt))) ? empty : keep;
+      var rate = convert(src.rate, src.tmt.size, r.tmt.size);
+      if (!rate) return r.st.auto ? empty : keep;
+      return { rate: rate, st: { auto: true, text: r.st.text }, changed: rate !== String(r.rate) };
+    });
+  }
+
+  var NOT_BY_WEIGHT = /\b(bags?|pcs?|pieces?|nos?|sheets?|each)\b/i;
+
+  /** Size box plus brand/grade boxes as one text; a bare "16" in a size box means 16 mm. */
+  function joinText(size, others) {
+    var s = String(size || '').trim();
+    return [/^0?\d{1,2}$/.test(s) ? s + ' mm' : s].concat(others || []).join(' ');
+  }
+
+  /**
+   * The rule for a quotation-builder quote, one price column at a time (updates q.rows).
+   * edit: { row, col } ids of the box typed in, or nothing after lines were added.
+   * Returns [{ row, col, rate }] for the boxes that changed.
+   */
+  function syncQuote(q, edit) {
+    var changes = [], of = function (r, type) { return q.cols.filter(function (c) { return c.type === type; }).map(function (c) { return r.v[c.id] || ''; }); };
+    var at = q.rows.map(function (r) { return r.id; }).indexOf(edit && edit.row);
+    var counted = q.cols.some(function (c) { return c.type === 'qty' && NOT_BY_WEIGHT.test(c.label); });
+    q.cols.filter(function (c) { return c.type === 'rate'; }).forEach(function (c) {
+      var skip = counted || NOT_BY_WEIGHT.test(c.label);
+      sync(q.rows.map(function (r) {
+        return { text: joinText(of(r, 'item').join(' '), of(r, 'brand').concat(of(r, 'grade'))), rate: r.v[c.id], skip: skip, st: r.tmt && r.tmt[c.id] };
+      }), { i: at, rate: Boolean(edit) && edit.col === c.id }).forEach(function (res, i) {
+        var r = q.rows[i];
+        r.tmt = Object.assign({}, r.tmt); r.tmt[c.id] = res.st;
+        if (res.changed) { r.v[c.id] = res.rate; changes.push({ row: r.id, col: c.id, rate: res.rate }); }
+      });
+    });
+    return changes;
+  }
+
+  return { EXTRA_PER_TON: EXTRA_PER_TON, parse: parse, convert: convert, sync: sync, syncQuote: syncQuote, joinText: joinText };
+}));
+
+/* Connects the rule to this billing tool: the chitti/invoice lines and the quotation lines. */
+(function () {
+  'use strict';
+  function n(v) { return parseFloat(v) || 0; }
+  function connect(fn, list, bodyId, rateKey, textOf, isPerPiece) {
+    var original = window[fn], state = new WeakMap();
+    if (typeof original !== 'function') return null;
+    function fill(i, typedRate) {
+      var lines = list(), body = document.getElementById(bodyId);
+      window.TmtRate.sync(lines.map(function (r) {
+        return { text: textOf(r), rate: r[rateKey], skip: isPerPiece(r), st: state.get(r) };
+      }), { i: i, rate: typedRate }).forEach(function (res, j) {
+        state.set(lines[j], res.st);
+        if (!res.changed) return;
+        original(j, rateKey, res.rate);
+        var box = body.children[j] && body.children[j].querySelector('input[oninput*="\'' + rateKey + '\'"]');
+        if (box) box.value = res.rate;
+      });
+    }
+    window[fn] = function (i, field, value) { original(i, field, value); fill(i, field === rateKey); };
+    return fill;
+  }
+  var fillBill = connect('upd', function () { return rows; }, 'tbody', 'r',
+    function (r) { return r.name; }, function (r) { return n(r.p) > 0 && !(n(r.q) > 0); });
+  connect('qUpd', function () { return qRows; }, 'q-tbody', 'rate',
+    function (r) { return r.particulars !== undefined ? r.particulars : window.TmtRate.joinText(r.desc, [r.make]); }, function () { return false; });
+  var pick = window.matchStockItem; // choosing from the stock list renames the line
+  if (fillBill && typeof pick === 'function') window.matchStockItem = function (i, value) { pick(i, value); fillBill(i, false); };
+}());
+</script>
+<!-- /TMT size rates -->
+</body></html>
